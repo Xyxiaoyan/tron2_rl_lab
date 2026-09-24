@@ -2,6 +2,18 @@
 
 基于 [Isaac Lab](https://isaac-sim.github.io/IsaacLab/) 的 LimX **TRON2A** 双足机器人强化学习训练栈，使用 PPO 训练 locomotion 策略。仓库支持 SF（sole-foot）与 WF（wheel-foot）两种机器人变体，并为 SF 构建覆盖平地、坡道、楼梯、高台和沟壑的多教师在线蒸馏与 Camp 全地形微调流程。
 
+## 多教师蒸馏全地形演示
+
+采用 PPO 专家策略与 DAgger 多教师在线蒸馏，将连续地面、楼梯、高台障碍和沟壑能力融合到统一策略，并通过 Camp PPO 微调学习地形衔接与赛道中心线指令跟踪。
+
+<p align="center">
+  <a href="doc/tron2a_camp_distilled_policy.mp4">
+    <img src="doc/tron2a_camp_distilled_policy.gif" alt="SF-TRON2A 多教师蒸馏策略 Camp 全地形演示" width="88%" />
+  </a>
+</p>
+
+<p align="center"><sub>点击动图观看 60 秒高清跟随视角视频（Isaac Lab 仿真）</sub></p>
+
 ## 仓库结构
 
 ```
@@ -100,18 +112,6 @@ python scripts/rsl_rl/train.py --task Isaac-Limx-SF-TRON2A-Blind-Flat-v0 --resum
 1. **Gym 注册**：在 `tasks/locomotion/robots/__init__.py` 中将环境配置与 PPO 配置绑定到任务 ID。
 2. **环境配置 (Env cfg)**：在 `tasks/locomotion/robots/limx_solefoot_tron2a_env_cfg.py` 中定义资产加载与 MDP 规则。
 3. **资产配置 (Asset cfg)**：在 `assets/config/solefoot_tron2a_cfg.py` 中指定内置的 USD 路径及执行器（Actuator）参数。
-
-## 多教师蒸馏全地形演示
-
-采用 PPO 专家策略与 DAgger 多教师在线蒸馏，将连续地面、楼梯、高台障碍和沟壑能力融合到统一策略，并通过 Camp PPO 微调学习地形衔接与赛道中心线指令跟踪。
-
-<p align="center">
-  <a href="doc/tron2a_camp_distilled_policy.mp4">
-    <img src="doc/tron2a_camp_distilled_policy.gif" alt="SF-TRON2A 多教师蒸馏策略 Camp 全地形演示" width="88%" />
-  </a>
-</p>
-
-<p align="center"><sub>点击动图观看 60 秒高清跟随视角视频（Isaac Lab 仿真）</sub></p>
 
 ## MuJoCo 仿真与实机部署
 
