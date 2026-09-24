@@ -18,12 +18,44 @@ parser = argparse.ArgumentParser(description="Train an RL agent with RSL-RL.")
 parser.add_argument("--video", action="store_true", default=False, help="Record videos during training.")
 parser.add_argument("--video_length", type=int, default=200, help="Length of the recorded video (in steps).")
 parser.add_argument(
+    "--follow_camera",
+    action="store_true",
+    default=False,
+    help="Track the selected robot with the viewport camera.",
+)
+parser.add_argument("--camera_env_index", type=int, default=0, help="Environment index followed by the camera.")
+parser.add_argument(
+    "--camera_eye",
+    type=float,
+    nargs=3,
+    default=(-3.5, 3.0, 2.2),
+    metavar=("X", "Y", "Z"),
+    help="Camera position relative to the followed robot root.",
+)
+parser.add_argument(
+    "--camera_lookat",
+    type=float,
+    nargs=3,
+    default=(1.0, 0.0, 0.55),
+    metavar=("X", "Y", "Z"),
+    help="Camera target relative to the followed robot root.",
+)
+parser.add_argument(
+    "--video_resolution",
+    type=int,
+    nargs=2,
+    default=(1280, 720),
+    metavar=("WIDTH", "HEIGHT"),
+    help="Recorded video resolution.",
+)
+parser.add_argument(
     "--disable_fabric", action="store_true", default=False, help="Disable fabric and use USD I/O operations."
 )
 parser.add_argument("--num_envs", type=int, default=None, help="Number of environments to simulate.")
 parser.add_argument("--task", type=str, default=None, help="Name of the task.")
 parser.add_argument("--seed", type=int, default=None, help="Seed used for the environment")
 parser.add_argument("--checkpoint_path", type=str, default=None, help="Relative path to checkpoint file.")
+parser.add_argument("--export_policy", action="store_true", default=False, help="Export JIT and ONNX policies.")
 
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
@@ -65,6 +97,20 @@ def main():
     agent_cfg: RslRlPpoAlgorithmMlpCfg = cli_args.parse_rsl_rl_cfg(args_cli.task, args_cli)
 
     env_cfg.seed = agent_cfg.seed
+
+    if args_cli.follow_camera:
+        if args_cli.camera_env_index < 0 or args_cli.camera_env_index >= env_cfg.scene.num_envs:
+            raise ValueError(
+                f"camera_env_index={args_cli.camera_env_index} is outside the configured "
+                f"environment range [0, {env_cfg.scene.num_envs - 1}]."
+            )
+        env_cfg.viewer.origin_type = "asset_root"
+        env_cfg.viewer.asset_name = "robot"
+        env_cfg.viewer.env_index = args_cli.camera_env_index
+        env_cfg.viewer.eye = tuple(args_cli.camera_eye)
+        env_cfg.viewer.lookat = tuple(args_cli.camera_lookat)
+    if args_cli.video:
+        env_cfg.viewer.resolution = tuple(args_cli.video_resolution)
 
     # specify directory for logging experiments
     if args_cli.checkpoint_path is None:
@@ -132,6 +178,7 @@ def main():
     commands = obs_dict.get("commands") 
  
     # simulate environment
+    step_count = 0
     while simulation_app.is_running():
         # run everything in inference mode
         with torch.inference_mode():
@@ -144,13 +191,19 @@ def main():
             obs_history = obs_dict.get("obsHistory")
             obs_history = obs_history.flatten(start_dim=1)
             commands = obs_dict.get("commands") 
+            step_count += 1
+
+        # RecordVideo has finished writing after this many environment steps.
+        # Exit automatically so headless recording commands do not run forever.
+        if args_cli.video and step_count >= args_cli.video_length:
+            break
 
     # close the simulator
     env.close()
 
 
 if __name__ == "__main__":
-    EXPORT_POLICY = True
+    EXPORT_POLICY = args_cli.export_policy
     # run the main execution
     main()
     # close sim app
