@@ -300,3 +300,10 @@ class SF_TRON2A_MultiTeacherEnvCfg(SF_TRON2A_BaseEnvCfg):
         self.curriculum.terrain_levels = None
         self.observations.teacher = TeacherIdObsCfg()
         self.observations.terrain_route = TerrainRouteObsCfg()
+
+
+@configclass
+class SF_TRON2A_MultiTeacherEnvCfg_PLAY(SF_TRON2A_MultiTeacherEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _configure_play(self)

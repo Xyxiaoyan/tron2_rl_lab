@@ -1,3 +1,4 @@
+import copy
 import math
 import sys
 import os
@@ -271,6 +272,17 @@ class SF_TRON2A_CampEnvCfg_PLAY(SF_TRON2A_BaseEnvCfg_PLAY):
             debug_vis=False,
             mesh_prim_paths=["/World/ground"],
         )
+
+
+@configclass
+class SF_TRON2A_MoECampFinetuneEnvCfg_PLAY(SF_TRON2A_CampEnvCfg_PLAY):
+    """Keep the full mixed course while reducing Play-only terrain memory."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.terrain = copy.deepcopy(self.scene.terrain)
+        self.scene.terrain.terrain_generator.num_cols = 1
+        self.scene.num_envs = 1
 
 
 @configclass

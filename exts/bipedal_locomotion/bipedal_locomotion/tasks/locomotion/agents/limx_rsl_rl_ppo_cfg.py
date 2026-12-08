@@ -175,6 +175,75 @@ class SF_TRON2AMultiTeacherRunnerCfg(SF_TRON2AFlatPPORunnerCfg):
     max_iterations = 5000
 
 
+@configclass
+class MoEPolicyCfg(RslRlPpoActorCriticCfg):
+    class_name: str = "MoEActorCritic"
+    gate_hidden_dims: list[int] = [128, 64]
+
+
+@configclass
+class SF_TRON2AMoEPPORunnerCfg(SF_TRON2AFlatPPORunnerCfg):
+    """PPO on the balanced four-family terrain with frozen teacher experts."""
+
+    experiment_name = "sf_tron_2a_moe"
+    max_iterations = 2000
+    save_interval = 100
+    policy = MoEPolicyCfg(
+        init_noise_std=0.3,
+        actor_hidden_dims=[512, 256, 128],
+        critic_hidden_dims=[512, 256, 128],
+        activation="elu",
+        gate_hidden_dims=[128, 64],
+    )
+    algorithm = RslRlPpoAlgorithmMlpCfg(
+        class_name="PPO",
+        value_loss_coef=1.0,
+        use_clipped_value_loss=True,
+        clip_param=0.10,
+        entropy_coef=0.001,
+        num_learning_epochs=3,
+        num_mini_batches=8,
+        learning_rate=1.0e-4,
+        schedule="adaptive",
+        gamma=0.99,
+        lam=0.95,
+        desired_kl=0.005,
+        max_grad_norm=1.0,
+        obs_history_len=10,
+    )
+
+
+@configclass
+class MoECampFinetuneAlgorithmCfg(RslRlPpoAlgorithmMlpCfg):
+    expert_learning_rate: float = 3.0e-6
+
+
+@configclass
+class SF_TRON2AMoECampFinetuneRunnerCfg(SF_TRON2AMoEPPORunnerCfg):
+    """Jointly fine-tune the router and experts on the continuous Camp course."""
+
+    experiment_name = "sf_tron_2a_moe_camp_finetune"
+    max_iterations = 500
+    save_interval = 50
+    algorithm = MoECampFinetuneAlgorithmCfg(
+        class_name="PPO",
+        value_loss_coef=1.0,
+        use_clipped_value_loss=True,
+        clip_param=0.10,
+        entropy_coef=0.001,
+        num_learning_epochs=3,
+        num_mini_batches=8,
+        learning_rate=3.0e-5,
+        expert_learning_rate=3.0e-6,
+        schedule="fixed",
+        gamma=0.99,
+        lam=0.95,
+        desired_kl=0.005,
+        max_grad_norm=1.0,
+        obs_history_len=10,
+    )
+
+
 #-----------------------------------------------------------------
 @configclass
 class WF_TRON2AStairsPPORunnerCfg(WF_TRON2AFlatPPORunnerCfg):

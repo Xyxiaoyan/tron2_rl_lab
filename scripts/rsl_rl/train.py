@@ -29,6 +29,18 @@ parser.add_argument("--task", type=str, default=None, help="Name of the task.")
 parser.add_argument("--seed", type=int, default=None, help="Seed used for the environment")
 parser.add_argument("--checkpoint_path", type=str, default=None, help="Relative path to checkpoint file.")
 parser.add_argument(
+    "--finetune_experts",
+    action="store_true",
+    help="Unfreeze all MoE experts after loading a trained MoE checkpoint.",
+)
+for teacher_name in ("continuous", "stairs", "obstacle", "gap"):
+    parser.add_argument(
+        f"--teacher_{teacher_name}",
+        type=str,
+        default=None,
+        help=f"Initialize the frozen MoE {teacher_name} expert directly from this checkpoint.",
+    )
+parser.add_argument(
     "--imitation_replay",
     type=str,
     default=None,
@@ -97,11 +109,33 @@ def main():
     )
 
     agent_cfg: RslRlPpoAlgorithmMlpCfg = cli_args.parse_rsl_rl_cfg(args_cli.task, args_cli)
+    teacher_paths = {
+        name: getattr(args_cli, f"teacher_{name}")
+        for name in ("continuous", "stairs", "obstacle", "gap")
+    }
+    specified_teachers = [name for name, path in teacher_paths.items() if path is not None]
+    if specified_teachers and len(specified_teachers) != len(teacher_paths):
+        parser.error("Direct MoE initialization requires all four --teacher_* checkpoints")
+    if specified_teachers and agent_cfg.resume:
+        parser.error("Use either --resume with a MoE checkpoint or four --teacher_* checkpoints")
+    if specified_teachers and agent_cfg.policy.class_name != "MoEActorCritic":
+        parser.error("--teacher_* checkpoints require a MoE policy")
+    if agent_cfg.policy.class_name == "MoEActorCritic" and not (agent_cfg.resume or specified_teachers):
+        parser.error("MoE training requires --resume with a MoE checkpoint or four --teacher_* checkpoints")
+    expert_learning_rate = getattr(agent_cfg.algorithm, "expert_learning_rate", None)
+    if args_cli.finetune_experts:
+        if agent_cfg.policy.class_name != "MoEActorCritic" or not agent_cfg.resume:
+            parser.error("--finetune_experts requires a resumed MoE checkpoint")
+        if args_cli.checkpoint_path is None or expert_learning_rate is None:
+            parser.error("--finetune_experts requires --checkpoint_path and an expert learning rate")
+    elif expert_learning_rate is not None:
+        parser.error("This MoE fine-tune task requires --finetune_experts")
 
     if args_cli.max_iterations is not None:
         agent_cfg.max_iterations = args_cli.max_iterations
     if args_cli.save_interval is not None:
         agent_cfg.save_interval = args_cli.save_interval
+    env_cfg.seed = agent_cfg.seed
 
     # specify directory for logging experiments
     log_root_path = os.path.join("logs", "rsl_rl", agent_cfg.experiment_name)
@@ -152,7 +186,20 @@ def main():
             resume_path = get_checkpoint_path(log_root_path, agent_cfg.load_run, agent_cfg.load_checkpoint)
         print(f"[INFO]: Loading model checkpoint from: {resume_path}")
         # load previously trained model
-        runner.load(resume_path)
+        runner.load(
+            resume_path,
+            load_optimizer=agent_cfg.policy.class_name == "MoEActorCritic" and not args_cli.finetune_experts,
+        )
+        if args_cli.finetune_experts:
+            runner.alg.actor_critic.actor.unfreeze_experts()
+            print(
+                f"[INFO]: Fine-tuning all four MoE experts at {expert_learning_rate:g} "
+                f"and the router/critic at {agent_cfg.algorithm.learning_rate:g}"
+            )
+    elif specified_teachers:
+        resolved_paths = {name: os.path.abspath(path) for name, path in teacher_paths.items()}
+        print(f"[INFO]: Initializing frozen MoE experts from: {resolved_paths}")
+        runner.alg.actor_critic.load_experts(resolved_paths)
 
     if args_cli.imitation_replay is not None:
         runner.load_imitation_replay(

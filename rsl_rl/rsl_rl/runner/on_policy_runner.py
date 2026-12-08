@@ -39,7 +39,8 @@ import torch
 import numpy as np
 
 from ..algorithm import PPO
-from ..modules import MLP_Encoder, ActorCritic
+from ..modules import MLP_Encoder, ActorCritic, IdentityEncoder, MoEActorCritic
+from ..modules.moe_actor_critic import EXPERT_NAMES
 from ..env import VecEnv
 
 
@@ -68,11 +69,18 @@ class OnPolicyRunner:
             self.num_obs_history = self.obs_history_len * self.num_obs
         self.ecd_cfg["num_input_dim"] = self.num_obs_history
 
-        encoder = eval("MLP_Encoder")(
-            **self.ecd_cfg,
-        ).to(self.device)
+        policy_class_name = self.policy_cfg.pop("class_name", "ActorCritic")
+        if policy_class_name == "MoEActorCritic":
+            encoder = IdentityEncoder(self.num_obs_history).to(self.device)
+            actor_critic_class = MoEActorCritic
+            self.policy_cfg["history_dim"] = self.num_obs_history
+            self.policy_cfg["command_dim"] = self.num_commands
+        elif policy_class_name == "ActorCritic":
+            encoder = MLP_Encoder(**self.ecd_cfg).to(self.device)
+            actor_critic_class = ActorCritic
+        else:
+            raise ValueError(f"Unknown policy class: {policy_class_name}")
 
-        actor_critic_class = eval("ActorCritic")  # ActorCritic
         actor_critic: ActorCritic = actor_critic_class(
             self.num_obs
             + encoder.num_output_dim
@@ -176,12 +184,41 @@ class OnPolicyRunner:
         tot_iter = self.current_learning_iteration + num_learning_iterations
         for it in range(self.current_learning_iteration, tot_iter):
             start = time.time()
+            global_gate_weight_sum = None
+            global_gate_count = 0
+            gate_weight_sum = None
+            gate_skill_count = None
+            skill_done_count = None
+            skill_timeout_count = None
+            if isinstance(self.alg.actor_critic, MoEActorCritic):
+                global_gate_weight_sum = torch.zeros(len(EXPERT_NAMES), device=self.device)
+            if global_gate_weight_sum is not None and "teacher" in obs_dict:
+                shape = (len(EXPERT_NAMES), len(EXPERT_NAMES))
+                gate_weight_sum = torch.zeros(shape, device=self.device)
+                gate_skill_count = torch.zeros(len(EXPERT_NAMES), device=self.device)
+                skill_done_count = torch.zeros(len(EXPERT_NAMES), device=self.device)
+                skill_timeout_count = torch.zeros(len(EXPERT_NAMES), device=self.device)
             # Rollout
             with torch.inference_mode():
                 for i in range(self.num_steps_per_env):
                     actions = self.alg.act(obs, obs_history, commands, critic_obs)
+                    if global_gate_weight_sum is not None:
+                        gate_weights = self.alg.actor_critic.actor.last_gate_weights
+                        global_gate_weight_sum += gate_weights.sum(dim=0)
+                        global_gate_count += gate_weights.shape[0]
+                    if gate_weight_sum is not None:
+                        skill_ids = obs_dict["teacher"].flatten().to(self.device, dtype=torch.long)
+                        gate_weight_sum.index_add_(0, skill_ids, gate_weights)
+                        gate_skill_count += torch.bincount(skill_ids, minlength=len(EXPERT_NAMES))
                     # add critic_obs_buf to step returns, make sure it updates in every for loop
                     (obs_dict, rewards, dones, infos) = self.env.step(actions)
+                    if gate_weight_sum is not None:
+                        ended = dones.flatten().to(self.device, dtype=torch.bool)
+                        timeouts = infos.get("time_outs", torch.zeros_like(ended)).flatten().bool()
+                        skill_done_count += torch.bincount(skill_ids[ended], minlength=len(EXPERT_NAMES))
+                        skill_timeout_count += torch.bincount(
+                            skill_ids[ended & timeouts], minlength=len(EXPERT_NAMES)
+                        )
                     obs = obs_dict["policy"]
 
                     critic_obs = obs_dict["critic"]
@@ -243,8 +280,11 @@ class OnPolicyRunner:
 
             if self.log_dir is not None:
                 self.log(locals())
-            if it % self.save_interval == 0:
-                self.save(os.path.join(self.log_dir, "model_{}.pt".format(it)))
+            if (it + 1) % self.save_interval == 0:
+                self.save(
+                    os.path.join(self.log_dir, "model_{}.pt".format(it + 1)),
+                    iteration=it + 1,
+                )
             ep_infos.clear()
 
         self.current_learning_iteration += num_learning_iterations
@@ -258,6 +298,28 @@ class OnPolicyRunner:
         self.tot_timesteps += self.num_steps_per_env * self.env.num_envs
         self.tot_time += locs["collection_time"] + locs["learn_time"]
         iteration_time = locs["collection_time"] + locs["learn_time"]
+        if locs.get("global_gate_weight_sum") is not None:
+            global_weights = locs["global_gate_weight_sum"] / max(locs["global_gate_count"], 1)
+            for expert_id, expert_name in enumerate(EXPERT_NAMES):
+                self.writer.add_scalar(
+                    f"Gate/global_to_{expert_name}", global_weights[expert_id].item(), locs["it"]
+                )
+        if locs.get("gate_weight_sum") is not None:
+            counts = locs["gate_skill_count"].clamp_min(1.0)
+            weights = locs["gate_weight_sum"] / counts.unsqueeze(1)
+            for skill_id, skill_name in enumerate(EXPERT_NAMES):
+                for expert_id, expert_name in enumerate(EXPERT_NAMES):
+                    self.writer.add_scalar(
+                        f"Gate/{skill_name}_to_{expert_name}",
+                        weights[skill_id, expert_id].item(), locs["it"],
+                    )
+                done_count = locs["skill_done_count"][skill_id].item()
+                if done_count:
+                    self.writer.add_scalar(
+                        f"Survival/{skill_name}_timeout_fraction",
+                        (locs["skill_timeout_count"][skill_id] / done_count).item(),
+                        locs["it"],
+                    )
 
         ep_string = f""
         if locs["ep_infos"]:
@@ -362,13 +424,15 @@ class OnPolicyRunner:
         )
         print(log_string)
 
-    def save(self, path, infos=None):
+    def save(self, path, infos=None, iteration=None):
+        if isinstance(self.alg.actor_critic, MoEActorCritic):
+            infos = {**(infos or {}), "training_type": "moe_ppo", "expert_names": EXPERT_NAMES}
         torch.save(
             {
                 "model_state_dict": self.alg.actor_critic.state_dict(),
                 "encoder_state_dict": self.alg.encoder.state_dict(),
                 "optimizer_state_dict": self.alg.optimizer.state_dict(),
-                "iter": self.current_learning_iteration,
+                "iter": self.current_learning_iteration if iteration is None else iteration,
                 "infos": infos,
             },
             path,
@@ -376,6 +440,16 @@ class OnPolicyRunner:
 
     def load(self, path, load_optimizer=False):
         loaded_dict = torch.load(path)
+        if isinstance(self.alg.actor_critic, MoEActorCritic):
+            infos = loaded_dict.get("infos") or {}
+            if infos.get("training_type") not in {"moe_gate_warmup", "moe_ppo"}:
+                raise RuntimeError(f"Checkpoint '{path}' is not a MoE checkpoint")
+            self.alg.actor_critic.load_state_dict(loaded_dict["model_state_dict"], strict=True)
+            self.alg.encoder.load_state_dict(loaded_dict["encoder_state_dict"], strict=True)
+            if load_optimizer and "optimizer_state_dict" in loaded_dict:
+                self.alg.optimizer.load_state_dict(loaded_dict["optimizer_state_dict"])
+            self.current_learning_iteration = int(loaded_dict["iter"])
+            return infos
         
         # Check for size mismatch in actor_critic and load selectively
         model_state_dict = self.alg.actor_critic.state_dict()

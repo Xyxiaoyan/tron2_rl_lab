@@ -11,6 +11,8 @@ from bipedal_locomotion.tasks.locomotion.agents.limx_rsl_rl_ppo_cfg import (
     SF_TRON2AObstacleTeacherPPORunnerCfg,
     SF_TRON2AGapTeacherPPORunnerCfg,
     SF_TRON2AMultiTeacherRunnerCfg,
+    SF_TRON2AMoEPPORunnerCfg,
+    SF_TRON2AMoECampFinetuneRunnerCfg,
 )
 
 from . import (
@@ -40,6 +42,8 @@ limx_sf_tron2a_teacher_stairs_runner_cfg = SF_TRON2AStairsTeacherPPORunnerCfg()
 limx_sf_tron2a_teacher_obstacle_runner_cfg = SF_TRON2AObstacleTeacherPPORunnerCfg()
 limx_sf_tron2a_teacher_gap_runner_cfg = SF_TRON2AGapTeacherPPORunnerCfg()
 limx_sf_tron2a_multi_teacher_runner_cfg = SF_TRON2AMultiTeacherRunnerCfg()
+limx_sf_tron2a_moe_runner_cfg = SF_TRON2AMoEPPORunnerCfg()
+limx_sf_tron2a_moe_camp_finetune_runner_cfg = SF_TRON2AMoECampFinetuneRunnerCfg()
 
 
 ##
@@ -270,6 +274,34 @@ gym.register(
         "rsl_rl_cfg_entry_point": limx_sf_tron2a_multi_teacher_runner_cfg,
     },
 )
+
+for _task_suffix, _env_cfg in (
+    ("", limx_solefoot_tron2a_teacher_env_cfg.SF_TRON2A_MultiTeacherEnvCfg),
+    ("-Play", limx_solefoot_tron2a_teacher_env_cfg.SF_TRON2A_MultiTeacherEnvCfg_PLAY),
+):
+    gym.register(
+        id=f"Isaac-Limx-SF-TRON2A-MoE{_task_suffix}-v0",
+        entry_point="isaaclab.envs:ManagerBasedRLEnv",
+        disable_env_checker=True,
+        kwargs={
+            "env_cfg_entry_point": _env_cfg,
+            "rsl_rl_cfg_entry_point": limx_sf_tron2a_moe_runner_cfg,
+        },
+    )
+
+for _task_suffix, _env_cfg in (
+    ("", limx_solefoot_tron2a_env_cfg.SF_TRON2A_CampEnvCfg),
+    ("-Play", limx_solefoot_tron2a_env_cfg.SF_TRON2A_MoECampFinetuneEnvCfg_PLAY),
+):
+    gym.register(
+        id=f"Isaac-Limx-SF-TRON2A-MoE-Camp-Finetune{_task_suffix}-v0",
+        entry_point="isaaclab.envs:ManagerBasedRLEnv",
+        disable_env_checker=True,
+        kwargs={
+            "env_cfg_entry_point": _env_cfg,
+            "rsl_rl_cfg_entry_point": limx_sf_tron2a_moe_camp_finetune_runner_cfg,
+        },
+    )
 
 
 ######################################

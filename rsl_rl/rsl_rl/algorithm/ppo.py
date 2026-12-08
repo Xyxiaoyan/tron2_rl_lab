@@ -54,6 +54,7 @@ class PPO:
         value_loss_coef=1.0,
         entropy_coef=0.0,
         learning_rate=1e-3,
+        expert_learning_rate=None,
         max_grad_norm=1.0,
         use_clipped_value_loss=True,
         schedule="fixed",
@@ -83,9 +84,31 @@ class PPO:
         self.actor_critic = actor_critic
         self.actor_critic.to(self.device)
         self.storage = None  # initialized later
-        self.optimizer = optim.Adam([{"params": self.actor_critic.parameters()}], lr=learning_rate)
+        if expert_learning_rate is None:
+            optimizer_groups = [{"params": self.actor_critic.parameters()}]
+        else:
+            if not 0 < expert_learning_rate <= learning_rate:
+                raise ValueError("expert_learning_rate must be positive and no larger than learning_rate")
+            experts = getattr(self.actor_critic.actor, "experts", None)
+            if experts is None:
+                raise ValueError("expert_learning_rate requires an actor with experts")
+            expert_parameters = list(experts.parameters())
+            expert_ids = {id(parameter) for parameter in expert_parameters}
+            other_parameters = [
+                parameter for parameter in self.actor_critic.parameters()
+                if id(parameter) not in expert_ids
+            ]
+            optimizer_groups = [
+                {"params": other_parameters, "lr": learning_rate, "lr_scale": 1.0},
+                {
+                    "params": expert_parameters,
+                    "lr": expert_learning_rate,
+                    "lr_scale": expert_learning_rate / learning_rate,
+                },
+            ]
+        self.optimizer = optim.Adam(optimizer_groups, lr=learning_rate)
 
-        if self.encoder.num_output_dim != 0:
+        if any(parameter.requires_grad for parameter in self.encoder.parameters()):
             self.extra_optimizer = optim.Adam(
                 self.encoder.parameters(), lr=est_learning_rate
             )
@@ -288,7 +311,7 @@ class PPO:
                         self.learning_rate = min(1e-2, self.learning_rate * 1.5)
 
                     for param_group in self.optimizer.param_groups:
-                        param_group["lr"] = self.learning_rate
+                        param_group["lr"] = self.learning_rate * param_group.get("lr_scale", 1.0)
 
             if self.desired_kl != None and self.early_stop:
                 if kl_mean > self.desired_kl * 1.5:
@@ -330,7 +353,8 @@ class PPO:
                 frac = 1.0 - num_updates / (
                     self.num_learning_epochs * self.num_mini_batches
                 )
-                self.optimizer.param_groups[0]["lr"] = frac * self.learning_rate
+                for param_group in self.optimizer.param_groups:
+                    param_group["lr"] = frac * self.learning_rate * param_group.get("lr_scale", 1.0)
 
             # Gradient step
             self.optimizer.zero_grad()

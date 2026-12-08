@@ -152,7 +152,7 @@ def main():
     encoder = ppo_runner.get_inference_encoder(device=env.unwrapped.device)
 
     # export policy to onnx
-    if EXPORT_POLICY:
+    if args_cli.export_policy:
         export_model_dir = os.path.join(os.path.dirname(resume_path), "exported")
         export_policy_as_jit(
             ppo_runner.alg.actor_critic, export_model_dir
